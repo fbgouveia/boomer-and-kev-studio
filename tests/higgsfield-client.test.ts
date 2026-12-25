@@ -64,6 +64,43 @@ describe('parseUsdEstimate — cotação autoritativa', () => {
         if (!parsed.ok) assert.equal(parsed.code, 'UNKNOWN_PRICE');
     });
 
+    // Texto real devolvido pelo /estimate do Kling 3.0 Pro em 25/12/2026.
+    const LIVE = 'Standard self-serve rates in USD per second of output video at 1080p: audio off (sound=off): $0.0962; audio on (sound=on): $0.1443. Total price = selected rate × output duration in seconds. For explicit multi-shot requests, output duration is the sum of the shot durations. Applicable customer discounts are reflected in the pricing API.';
+    const describe25 = (text: unknown) => ({ type: 'description', pricing_description: text });
+
+    it('type=description conhecido: taxa do som pedido × duração', () => {
+        assert.deepEqual(parseUsdEstimate(describe25(LIVE), { duration: 5, sound: 'on' }), { ok: true, usdMicros: 721_500 });
+        assert.deepEqual(parseUsdEstimate(describe25(LIVE), { duration: 10, sound: 'on' }), { ok: true, usdMicros: 1_443_000 });
+        assert.deepEqual(parseUsdEstimate(describe25(LIVE), { duration: 5, sound: 'off' }), { ok: true, usdMicros: 481_000 });
+    });
+
+    it('type=description: fração abaixo de 1 micro arredonda a taxa para cima', () => {
+        const text = LIVE.replace('$0.1443', '$0.14430001');
+        assert.deepEqual(parseUsdEstimate(describe25(text), { duration: 5, sound: 'on' }), { ok: true, usdMicros: 721_505 });
+    });
+
+    it('type=description diferente do texto conhecido NUNCA autoriza', () => {
+        const bad: unknown[] = [
+            LIVE.replace('1080p', '720p'),
+            LIVE.replace('per second', 'per minute'),
+            LIVE.replace('USD', 'credits'),
+            LIVE.replace('$0.1443', '$0.0000'),
+            LIVE.replace('$0.1443', '$-0.1443'),
+            LIVE.replace('$0.1443', '$0,1443'),
+            LIVE.replace('; audio on (sound=on): $0.1443', ''),
+            `${LIVE} A $0.50 surcharge applies.`,
+            `Promo. ${LIVE}`,
+            'Rates in USD per video second: 1080p: $0.0962',
+            '', null, undefined, 42, { text: LIVE },
+        ];
+        for (const text of bad) {
+            const parsed = parseUsdEstimate(describe25(text), { duration: 5, sound: 'on' });
+            assert.equal(parsed.ok, false, `deveria recusar: ${String(text)}`);
+            if (!parsed.ok) assert.equal(parsed.code, 'UNKNOWN_PRICE');
+        }
+        assert.equal(parseUsdEstimate(describe25(LIVE)).ok, false, 'sem duração/som não há preço');
+    });
+
     it('type=estimate sem usd NUNCA autoriza (nunca adivinhar preço)', () => {
         const parsed = parseUsdEstimate({ type: 'estimate' });
         assert.equal(parsed.ok, false);
@@ -155,6 +192,14 @@ describe('HiggsfieldClient.estimate', () => {
         const estimate = await client.estimate('m', samplePayload);
         assert.equal(estimate.ok, false);
         assert.equal(calls.length, 1); // NÃO houve segunda chamada ao redirect
+    });
+
+    it('type=description usa duração e som do payload enviado', async () => {
+        const text = 'Standard self-serve rates in USD per second of output video at 1080p: audio off (sound=off): $0.0962; audio on (sound=on): $0.1443. Total price = selected rate × output duration in seconds. For explicit multi-shot requests, output duration is the sum of the shot durations. Applicable customer discounts are reflected in the pricing API.';
+        const { impl } = mockFetch(() => jsonResponse({ type: 'description', pricing_description: text }));
+        const client = new HiggsfieldClient({ apiKey: 'k', fetchImpl: impl });
+        assert.deepEqual(await client.estimate('m', { ...samplePayload, duration: 10, sound: 'on' }), { ok: true, usdMicros: 1_443_000 });
+        assert.deepEqual(await client.estimate('m', { ...samplePayload, duration: 10, sound: 'off' }), { ok: true, usdMicros: 962_000 });
     });
 
     it('falha de rede vira HTTP/UNKNOWN_PRICE, nunca autorização', async () => {

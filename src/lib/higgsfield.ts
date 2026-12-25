@@ -180,10 +180,35 @@ export type UsdEstimate =
     | { ok: true; usdMicros: number }
     | { ok: false; code: 'AUTH' | 'HTTP' | 'UNKNOWN_PRICE'; status?: number; reason?: string };
 
-// Só type=estimate + usd finito/positivo autoriza geração. Respostas com
-// pricing_description sem usd (ex.: Seedance) NUNCA têm preço adivinhado.
-export function parseUsdEstimate(body: unknown): UsdEstimate {
+// Texto EXATO do /estimate do Kling 3.0 Pro (conferido em 25/12/2026). Casa a
+// frase inteira de propósito: qualquer mudança do provedor (resolução, unidade,
+// taxa extra) bloqueia a geração em vez de virar preço errado.
+const RATE_DESCRIPTION = /^Standard self-serve rates in USD per second of output video at 1080p: audio off \(sound=off\): \$(\d+\.\d+); audio on \(sound=on\): \$(\d+\.\d+)\. Total price = selected rate × output duration in seconds\. For explicit multi-shot requests, output duration is the sum of the shot durations\. Applicable customer discounts are reflected in the pricing API\.$/;
+
+function parseRateDescription(text: unknown, request: Pick<HiggsfieldGenerationPayload, 'duration' | 'sound'>): UsdEstimate {
+    const match = typeof text === 'string' ? RATE_DESCRIPTION.exec(text) : null;
+    if (!match) {
+        return { ok: false, code: 'UNKNOWN_PRICE', reason: `texto de preço não reconhecido: ${JSON.stringify(text ?? null).slice(0, 200)}` };
+    }
+    const rateMicros = parseUsdToMicros(request.sound === 'on' ? match[2] : match[1]);
+    const usdMicros = (rateMicros ?? 0) * request.duration;
+    if (!Number.isSafeInteger(usdMicros) || usdMicros <= 0) {
+        return { ok: false, code: 'UNKNOWN_PRICE', reason: 'taxa por segundo inválida' };
+    }
+    return { ok: true, usdMicros };
+}
+
+// Autoriza geração: type=estimate + usd finito/positivo, ou type=description com o
+// texto de taxa conhecido e o pedido (duração/som) para multiplicar. Todo o resto
+// (ex.: Seedance) NUNCA tem preço adivinhado.
+export function parseUsdEstimate(
+    body: unknown,
+    request?: Pick<HiggsfieldGenerationPayload, 'duration' | 'sound'>,
+): UsdEstimate {
     const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+    if (request && record?.type === 'description') {
+        return parseRateDescription(record.pricing_description, request);
+    }
     if (!record || record.type !== 'estimate') {
         return { ok: false, code: 'UNKNOWN_PRICE', reason: 'resposta sem type=estimate — preço não autoritativo' };
     }
@@ -361,7 +386,7 @@ export class HiggsfieldClient {
                 return { ok: false, code: 'HTTP', status: response.status };
             }
             const body = await response.json().catch(() => undefined);
-            return parseUsdEstimate(body);
+            return parseUsdEstimate(body, payload);
         } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             return { ok: false, code: 'HTTP', reason: this.scrub(reason) };

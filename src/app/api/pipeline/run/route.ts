@@ -38,6 +38,7 @@ import { budgetCapMicrosFromEnv, chargeCost, readBudgetSummary, releaseCost } fr
 import { formatUsd } from '@/lib/money';
 import {
   HiggsfieldSceneError,
+  assertEpisodeBudget,
   fetchHiggsfieldOutcomeOrNull,
   launchHiggsfieldScene,
   planHiggsfieldRecovery,
@@ -78,7 +79,7 @@ type SceneWorkItem = {
   chainFrom?: string | null;
   launch?: { prompt: string; duration: 5 | 10 };
   hf?: HiggsfieldSceneRequest;
-  hfLaunch?: { prompt: string; duration: number; attempt: number; sound: HiggsfieldSound };
+  hfLaunch?: { prompt: string; duration: number; attempt: number; sound: HiggsfieldSound; anchor?: string };
   reconciledUrl?: string;
 };
 
@@ -759,6 +760,29 @@ async function processPipeline(
     currentStage = 'video_generation';
     const scenesToProcess: SceneWorkItem[] = [];
 
+    // Higgsfield: a 1ª falha SEGURA novas submissões pagas, mas nunca interrompe o
+    // download do que já foi pago. O erro é relançado depois dos downloads.
+    let hfHold: { error: unknown; stage: string } | null = null;
+    const holdSubmissions = (error: unknown) => {
+      hfHold ??= { error, stage: currentStage };
+      updateJob({ logs: [`⛔ [Orçamento] Novas submissões suspensas: ${errorMessage(error)}. Cenas já pagas serão baixadas antes de encerrar.`] });
+    };
+    const launchHiggsfield = (sceneId: string, launch: NonNullable<SceneWorkItem['hfLaunch']>) => launchHiggsfieldScene({
+      jobId,
+      sceneId,
+      attempt: launch.attempt,
+      anchor: launch.anchor,
+      prompt: launch.prompt,
+      duration: launch.duration,
+      sound: launch.sound,
+      client: hfClient!,
+      model: jobModel,
+      ledgerDir: tmpDir,
+      capMicros: hfCapMicros,
+      persistRequest: makeHiggsfieldPersister(sceneId),
+      log: (m) => updateJob({ logs: [m] }),
+    });
+
     for (let i = 0; i < script.length; i++) {
       const line = script[i];
       const sceneId = line.id;
@@ -905,6 +929,10 @@ async function processPipeline(
             continue;
           }
           if (plan.kind === 'resubmit_same_key') {
+            if (hfHold) {
+              updateJob({ logs: [`⏸️ [Scene ${index}] Resubmissão adiada: envios suspensos. Registro e reserva mantidos para a próxima retomada.`] });
+              continue;
+            }
             // POST anterior de resultado desconhecido: MESMA chave + MESMO payload
             // persistidos. Nunca chave nova (evitaria cobrança duplicada).
             updateJob({ logs: [`🛟 [Scene ${index}] Submissão Higgsfield incerta (sem requestId) — resubmissão com a MESMA chave/payload persistidos.`] });
@@ -920,7 +948,8 @@ async function processPipeline(
               });
             } catch (error) {
               if (!(error instanceof HiggsfieldSceneError && error.code === 'KEY_RELEASED')) {
-                throw new Error(`[Scene ${index}] Higgsfield resubmit falhou (${currentStage}): ${describeHiggsfieldError(error)}`);
+                holdSubmissions(new Error(`[Scene ${index}] Higgsfield resubmit falhou (${currentStage}): ${describeHiggsfieldError(error)}`));
+                continue;
               }
               // 1º POST recusado (4xx) já liberou a verba: descarta o registro e
               // cai no launch fresco abaixo com attempt = pending.attempt + 1.
@@ -948,7 +977,8 @@ async function processPipeline(
             // cai para o launch fresco abaixo (attempt = pending.attempt + 1)
           }
           if (plan.kind === 'stop_unresolved') {
-            throw new Error(`PROVIDER_UNKNOWN: não foi possível reconciliar a geração paga ${pending.requestId} (${plan.reason}). Run interrompido para evitar cobrança duplicada — reconcilie e retome.`);
+            holdSubmissions(new Error(`PROVIDER_UNKNOWN: não foi possível reconciliar a geração paga ${pending.requestId} (${plan.reason}). Nada novo será enviado para evitar cobrança duplicada — reconcilie e retome.`));
+            continue;
           }
         }
 
@@ -973,27 +1003,10 @@ async function processPipeline(
           continue;
         }
 
-        updateJob({ logs: [`🎬 [Scene ${index}] Submetendo ${jobModel} via Higgsfield (duração ${visuals.duration}s, sound ${hfSound})...`] });
-        try {
-          const record = await launchHiggsfieldScene({
-            jobId,
-            sceneId,
-            attempt,
-            anchor: visuals.startImage,
-            prompt: visuals.prompt,
-            duration: visuals.duration,
-            sound: hfSound,
-            client: hfClient!,
-            model: jobModel,
-            ledgerDir: tmpDir,
-            capMicros: hfCapMicros,
-            persistRequest: makeHiggsfieldPersister(sceneId),
-            log: (m) => updateJob({ logs: [m] }),
-          });
-          scenesToProcess.push({ sceneId, index, audioDataUri, status: "PROCESSING", hf: record });
-        } catch (error) {
-          throw new Error(`[Scene ${index}] Higgsfield launch falhou (${currentStage}): ${describeHiggsfieldError(error)}`);
-        }
+        scenesToProcess.push({
+          sceneId, index, audioDataUri, status: "PROCESSING",
+          hfLaunch: { prompt: visuals.prompt, duration: visuals.duration, attempt, sound: hfSound, anchor: visuals.startImage },
+        });
         continue;
       }
 
@@ -1015,6 +1028,33 @@ async function processPipeline(
       }
     }
 
+    // Todas as cenas reconciliadas: o que falta pagar é conhecido com exatidão
+    // (encadeadas inclusas). Orçamento do episódio inteiro ANTES do 1º envio.
+    if (jobProvider === 'higgsfield' && !hfHold) {
+      const unpaid = scenesToProcess.filter((scene) => !scene.hf && scene.hfLaunch);
+      try {
+        await assertEpisodeBudget({
+          client: hfClient!,
+          model: jobModel,
+          scenes: unpaid.map((scene) => scene.hfLaunch!),
+          ledgerDir: tmpDir,
+          capMicros: hfCapMicros,
+          log: (m) => updateJob({ logs: [m] }),
+        });
+        for (const scene of unpaid) {
+          if (scene.chainFrom) continue; // encadeada: enviada no Step 2, após o clipe anterior
+          updateJob({ logs: [`🎬 [Scene ${scene.index}] Submetendo ${jobModel} via Higgsfield (duração ${scene.hfLaunch!.duration}s, sound ${scene.hfLaunch!.sound})...`] });
+          try {
+            scene.hf = await launchHiggsfield(scene.sceneId, scene.hfLaunch!);
+          } catch (error) {
+            throw new Error(`[Scene ${scene.index}] Higgsfield launch falhou (${currentStage}): ${describeHiggsfieldError(error)}`);
+          }
+        }
+      } catch (error) {
+        holdSubmissions(error instanceof HiggsfieldSceneError ? new Error(describeHiggsfieldError(error)) : error);
+      }
+    }
+
     // Step 2: Poll Kling video generations and trigger LipSync
     currentStage = 'video_poll';
     updateJob({ progress: 40 });
@@ -1023,6 +1063,7 @@ async function processPipeline(
 
     // Process each real scene sequentially or concurrently
     for (const scene of scenesToProcess) {
+      if (hfHold && !scene.hf) continue; // nada novo é enviado após a 1ª falha
       try {
         // WP 1.6: cena encadeada — o clipe anterior já foi processado neste loop
         // sequencial; extrai o último frame dele e SÓ AGORA lança a geração.
@@ -1033,22 +1074,7 @@ async function processPipeline(
           updateJob({ logs: [`🔗 [Scene ${scene.index}] Extraindo último frame da cena anterior p/ continuidade...`] });
           const frameUri = await extractLastFrameDataUri(prevClip, tmpDir, `${jobId}_${scene.sceneId}`);
           try {
-            const record = await launchHiggsfieldScene({
-              jobId,
-              sceneId: scene.sceneId,
-              attempt: scene.hfLaunch.attempt,
-              anchor: frameUri,
-              prompt: scene.hfLaunch.prompt,
-              duration: scene.hfLaunch.duration,
-              sound: scene.hfLaunch.sound,
-              client: hfClient!,
-              model: jobModel,
-              ledgerDir: tmpDir,
-              capMicros: hfCapMicros,
-              persistRequest: makeHiggsfieldPersister(scene.sceneId),
-              log: (m) => updateJob({ logs: [m] }),
-            });
-            scene.hf = record;
+            scene.hf = await launchHiggsfield(scene.sceneId, { ...scene.hfLaunch, anchor: frameUri });
           } catch (error) {
             throw new Error(`[Scene ${scene.index}] Higgsfield launch encadeado falhou (${currentStage}): ${describeHiggsfieldError(error)}`);
           }
@@ -1185,8 +1211,14 @@ async function processPipeline(
         // e a causa; sem substituição silenciosa por piloto. Intermediários e
         // checkpoints ficam preservados no finally para retomada.
         updateJob({ logs: [`❌ [Scene ${scene.index}] Falha real em ${currentStage}: ${errorMessage(err)}. Job interrompido; checkpoints preservados para retomada.`] });
-        throw err;
+        if (jobProvider !== 'higgsfield') throw err;
+        holdSubmissions(err);
       }
+    }
+    if (hfHold) {
+      const { error, stage } = hfHold as { error: unknown; stage: string };
+      currentStage = stage;
+      throw error;
     }
 
     // Reúne todos os clipes na ordem estrita do roteiro (1..N), garantindo que checkpoints e novos renders fiquem ordenados

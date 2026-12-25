@@ -15,7 +15,7 @@ import {
     type HiggsfieldSound,
     type HiggsfieldStatusOutcome,
 } from '@/lib/higgsfield';
-import { chargeCost, releaseCost, reserveCost } from '@/lib/cost-ledger';
+import { chargeCost, readBudgetSummary, releaseCost, reserveCost } from '@/lib/cost-ledger';
 import { SUPPORTED_HIGGSFIELD_MODELS } from '@/lib/video-provider';
 import { formatUsd } from '@/lib/money';
 
@@ -126,6 +126,47 @@ export async function prepareHiggsfieldAnchorImage(
         const message = error instanceof Error ? error.message : String(error);
         throw new HiggsfieldSceneError('IMAGE_UPLOAD_FAILED', `upload da âncora falhou: ${message}`);
     }
+}
+
+// Pré-voo do episódio: soma o preço de TODAS as cenas a enviar antes da primeira
+// submissão. A reserva por cena continua sendo a trava definitiva.
+export async function assertEpisodeBudget(params: {
+    client: HiggsfieldClient;
+    model: string;
+    scenes: { duration: number; sound: HiggsfieldSound }[];
+    ledgerDir: string;
+    capMicros: number;
+    log: (message: string) => void;
+}): Promise<void> {
+    if (!params.scenes.length) return;
+    assertSupportedModel(params.model);
+    const price = new Map<string, number>();
+    let totalMicros = 0;
+    for (const { duration, sound } of params.scenes) {
+        const key = `${duration}|${sound}`;
+        if (!price.has(key)) {
+            // O preço depende só de duração e som; a URL é ilustrativa (a cotação real a aceita, 25/12).
+            const payload = buildHiggsfieldPayload({ imageUrl: 'https://example.com/anchor.jpg', prompt: 'price check', duration, sound });
+            const estimate = await params.client.estimate(params.model, payload);
+            if (!estimate.ok) {
+                throw new HiggsfieldSceneError('PRICE_UNKNOWN', `cotação do episódio recusada (${estimate.code})${estimate.reason ? `: ${estimate.reason}` : ''} — nenhuma cena nova enviada`);
+            }
+            price.set(key, estimate.usdMicros);
+        }
+        totalMicros += price.get(key)!;
+    }
+    const { remainingMicros, corruptEntries } = readBudgetSummary(params.ledgerDir, params.capMicros);
+    if (corruptEntries.length) {
+        throw new HiggsfieldSceneError('RESERVE_CONFLICT', `ledger de orçamento ilegível (${corruptEntries.length} entrada(s)) — intervenção manual antes de novos gastos`);
+    }
+    if (totalMicros > remainingMicros) {
+        throw new HiggsfieldSceneError(
+            'BUDGET_EXCEEDED',
+            `faltam pagar ${formatUsd(totalMicros)} (${params.scenes.length} cenas) e restam ${formatUsd(remainingMicros)} — nenhuma cena nova enviada`,
+            { requestedMicros: totalMicros, remainingMicros },
+        );
+    }
+    params.log(`🧮 [Orçamento] Cabe no teto: ${formatUsd(totalMicros)} para ${params.scenes.length} cenas (restam ${formatUsd(remainingMicros)}).`);
 }
 
 export type LaunchHiggsfieldSceneParams = {

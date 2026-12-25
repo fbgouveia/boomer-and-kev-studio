@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+    assertEpisodeBudget,
     planHiggsfieldRecovery,
     prepareHiggsfieldAnchorImage,
     launchHiggsfieldScene,
@@ -580,5 +581,56 @@ describe('Revisão 24/11 — chave liberada com payload diferente', () => {
         assert.equal(record.attempt, 2);
         assert.equal(record.requestId, 'req-1');
         await cleanup(harness);
+    });
+});
+
+describe('assertEpisodeBudget — pré-voo do episódio inteiro', () => {
+    const run = (h: Harness, durations: number[], sound: 'on' | 'off' = 'on') => assertEpisodeBudget({
+        client: h.client, model: MODEL, scenes: durations.map((duration) => ({ duration, sound })),
+        ledgerDir: h.ledgerDir, capMicros: h.capMicros, log: (m) => { h.logs.push(m); },
+    });
+    const isCode = (code: string) => (error: unknown) => error instanceof HiggsfieldSceneError && error.code === code;
+
+    it('soma todas as cenas: 6 cabem em US$5, 8 são recusadas, sem submeter nem reservar', async () => {
+        const h = await buildHarness(estimateOkHandler, 5 * MICRO_PER_USD);
+        try {
+            await run(h, [5, 5, 5, 5, 5, 5]); // 6 × 0,714 = 4,284
+            assert.equal(h.calls.length, 1, 'uma cotação por duração distinta');
+            await assert.rejects(run(h, Array(8).fill(5)), isCode('BUDGET_EXCEEDED')); // 5,712
+            assert.ok(h.calls.every((c) => c.url.includes('/estimate/')));
+            assert.deepEqual(await readdir(h.ledgerDir), []);
+        } finally { await cleanup(h); }
+    });
+
+    it('cota cada duração distinta e desconta o que já está comprometido', async () => {
+        const h = await buildHarness((url, init) => url.includes('/estimate/')
+            ? jsonResponse({ type: 'estimate', usd: JSON.parse(String(init.body)).duration === 10 ? '1.40' : '0.70' })
+            : estimateOkHandler(url, init), 2_800_000);
+        try {
+            await run(h, [5, 10, 5]); // 2,80 = teto exato
+            await launchHiggsfieldScene(launchParams(h)); // compromete 0,70
+            await assert.rejects(run(h, [5, 10, 5]), isCode('BUDGET_EXCEEDED'));
+            await run(h, [5, 10]); // 2,10 = restante exato
+        } finally { await cleanup(h); }
+    });
+
+    it('cota com o som pedido e bloqueia com ledger corrompido', async () => {
+        const h = await buildHarness((_url, init) =>
+            jsonResponse({ type: 'estimate', usd: JSON.parse(String(init.body)).sound === 'on' ? '0.72' : '0.48' }), 500_000);
+        try {
+            await run(h, [5], 'off');
+            await assert.rejects(run(h, [5], 'on'), isCode('BUDGET_EXCEEDED'));
+            await writeFile(path.join(h.ledgerDir, `budget_${'a'.repeat(64)}.json`), '{lixo');
+            await assert.rejects(run(h, [5], 'off'), isCode('RESERVE_CONFLICT'));
+        } finally { await cleanup(h); }
+    });
+
+    it('preço desconhecido bloqueia; sem cenas pendentes não consulta nada', async () => {
+        const h = await buildHarness(() => jsonResponse({ type: 'description', pricing_description: 'new wording' }));
+        try {
+            await run(h, []);
+            assert.equal(h.calls.length, 0);
+            await assert.rejects(run(h, [5]), isCode('PRICE_UNKNOWN'));
+        } finally { await cleanup(h); }
     });
 });

@@ -51,3 +51,12 @@ page_lint.json
 # Rig 3D: placas e composições regeneráveis por tools/rig/build_studio.py e composite_sponsor.py
 design/rig-v1/plates/
 design/rig-v1/composite/
+
+# Repositório PÚBLICO: mídia e roteiros não publicados ficam só no Mac (25/12/2026)
+04_Delivery/episodes/
+design/rig-v1/pilot/*.mp4
+design/rig-v1/pilot/*.request.json
+design/rig-v1/pilot/xmas_*.json
+design/rig-v1/pilot/roteiro_*.json
+design/rig-v1/pilot/kf_*_v2.jpg
+public/assets/storyboard/

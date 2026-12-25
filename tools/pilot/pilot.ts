@@ -17,7 +17,7 @@ const OUT_DIR = path.join(ROOT, 'design/rig-v1/pilot');
 const SPEND_LOG = path.join(OUT_DIR, 'spend.jsonl');
 const PILOT_CAP_USD = 10;
 const GEMINI_IMAGE_USD = 0.137; // US$0,134 saída + ~US$0,0011 por imagem de entrada (página oficial, 24/11)
-const KLING_5S_USD = 0.714; // cotação REST 08/11; o launch recota antes de reservar
+const KLING_5S_USD = 0.722; // cotação REST 25/12 (som ligado: 0,1443/s); o launch recota antes de reservar
 
 mkdirSync(OUT_DIR, { recursive: true });
 
@@ -85,32 +85,8 @@ async function keyframe(character: 'boomer' | 'kev', plate: string, out: string,
     console.log(`ok ${out} | gasto acumulado US$${spentUsd().toFixed(3)}`);
 }
 
-// Desde 24/11 o /estimate devolve type=description com taxa USD/segundo em texto, sem
-// `usd`. O app continua bloqueando isso; o piloto aceita SÓ o formato estrito abaixo
-// (uma única taxa para a resolução de saída), reserva taxa × duração arredondado para
-// cima e registra o texto do provedor.
-// ponytail: leitura estrita só no piloto; levar ao app exige revisão do código de dinheiro.
-class PricedClient extends HiggsfieldClient {
-    constructor(private readonly key: string, private readonly resolution: string) { super({ apiKey: key }); }
-    async estimate(model: string, payload: Parameters<HiggsfieldClient['estimate']>[1]) {
-        const res = await fetch(`https://api.higgsfield.ai/estimate/${model}`, {
-            method: 'POST', redirect: 'manual',
-            headers: { 'Content-Type': 'application/json', Authorization: `Key ${this.key}` },
-            body: JSON.stringify(payload), signal: AbortSignal.timeout(60_000),
-        });
-        const body = await res.json().catch(() => null);
-        const text: string = body?.pricing_description ?? '';
-        if (!res.ok || body?.type !== 'description' || !/rates in USD per video second/.test(text)) {
-            return { ok: false as const, code: 'UNKNOWN_PRICE' as const, reason: `formato inesperado: ${JSON.stringify(body).slice(0, 200)}` };
-        }
-        const rates = [...text.matchAll(new RegExp(`${this.resolution}: \\$([0-9]+\\.[0-9]+)`, 'g'))].map((m) => m[1]);
-        if (rates.length !== 1) return { ok: false as const, code: 'UNKNOWN_PRICE' as const, reason: `taxa ${this.resolution} ambígua/ausente` };
-        const [int, frac = ''] = rates[0].split('.');
-        const microsPerSecond = Number(int) * 1_000_000 + Number(frac.padEnd(6, '0').slice(0, 6)) + (/[1-9]/.test(frac.slice(6)) ? 1 : 0);
-        const usdMicros = microsPerSecond * payload.duration;
-        console.log(`💵 preço do provedor: "${text}" ⇒ ${payload.duration}s × ${rates[0]} = US$${(usdMicros / 1e6).toFixed(4)}`);
-        return { ok: true as const, usdMicros };
-    }
+// Só acrescenta ao cliente do app o log da recusa do provedor (preço: src/lib/higgsfield.ts).
+class LoggedClient extends HiggsfieldClient {
     async submit(...args: Parameters<HiggsfieldClient['submit']>) {
         try {
             return await super.submit(...args);
@@ -123,7 +99,7 @@ class PricedClient extends HiggsfieldClient {
 
 async function video(keyframeFile: string, sceneId: string, prompt: string) {
     guard(KLING_5S_USD);
-    const client = new PricedClient(env('HF_API_KEY'), '1080p');
+    const client = new LoggedClient({ apiKey: env('HF_API_KEY') });
     const mime = keyframeFile.endsWith('.png') ? 'png' : 'jpeg';
     const anchor = `data:image/${mime};base64,${readFileSync(keyframeFile).toString('base64')}`;
     const ledgerDir = LEDGER_DIR;
