@@ -1,3 +1,43 @@
+## ▶ 25/12/2026 (tarde) — STUDIO RENDERIZA PELA HIGGSFIELD, teto US$5 (Claude Opus 5.6)
+
+- **Atualizações:** o app lê o preço `type=description` (passo 3 dos 50). O episódio inteiro é cotado antes do 1º envio; a 1ª falha suspende
+  novos envios, mas o que já foi pago é baixado. Revisão independente final **93/100** (68 → 85 → 93). 244/244, tsc, eslint e `next build` OK.
+  `.env.local`: `VIDEO_PROVIDER=higgsfield`, `HIGGSFIELD_INITIAL_TEST_CAP_USD=5`. **Nenhum render pago ainda por esta rota** (só provedor simulado,
+  `tests/higgsfield-route.test.ts`). Layout intocado. Voltar ao Replicate: apagar `VIDEO_PROVIDER` e reiniciar.
+- **Roteiro do supermercado APROVADO por Felipe (25/12)**, com reuso das imagens do Natal. Storyboard pronto em `public/assets/storyboard/supermercado_2026-12-25/storyboard.jpg`,
+  **aguardando aprovação antes do render**. Falas intactas; gestos/planos ajustados às imagens no JSON do roteiro (já com `characterReference`).
+- **Achado antes do render:** `getDetailedPrompt` põe "HUGE SPONSOR LOGO" e latas com marca nas cenas 4 e 5 de QUALQUER roteiro (só faz sentido no formato de 8 cenas), e
+  "satirical SPONSORS led screens" em todas. Corrigir (com OK) antes de renderizar este episódio.
+- **Pendências do Felipe:** (1) Gemini: "Set up prepay" na conta de faturamento **"N8N Youtube"** (é a do projeto "Boomer and Kev"; a recarga não caiu nela);
+  (2) aprovar o storyboard do supermercado; (3) OK para tirar o patrocinador falso do prompt;
+  (4) 6 cenas de 5 s = US$4,329, acima do teto diário se for em 25/12; (5) autorizar mudança do texto "US$3–6" na aprovação (`page.tsx:908`).
+- **Atenção:** o teto de US$5 é **acumulado**, não por episódio (depois de um episódio sobram ~US$0,67); não soma o ledger do piloto. Não apagar `.tmp/`
+  (teto + retomada). Se um render falhar, retomar **sem recarregar a página** (o ID do job só vive na memória dela).
+- **Só no Mac, sem cópia no GitHub** (repo é PÚBLICO; episódio não publicado e trilhas sem licença conferida): `04_Delivery/episodes/`, clipes e pedidos de
+  `design/rig-v1/pilot/`, roteiro e storyboard do supermercado. Estão no `.gitignore`. Decidir um backup privado.
+- **Próximo passo:** com o OK de Felipe ao storyboard → tirar o patrocinador do prompt em roteiros sem bloco de anúncio + teste → conferir teto e cotação →
+  render das 6 cenas no Studio (9:16, `kling_native`), acompanhando cena a cena → QC de fala → Felipe assiste. Nada é publicado sem OK.
+- **Dívidas conhecidas (baixas):** erro ao preparar cena/voz na retomada pula o download naquela rodada (a próxima recupera); `failureStage` pode dizer `mux`
+  quando a falha foi no polling da cena seguinte; cena com status permanentemente ilegível exige ajuste manual.
+
+## ▶ 25/12/2026 — 1º MINI-EPISÓDIO MONTADO (Claude Opus 5.6): Natal, 22 s, US$4,33
+
+**Arquivo:** `04_Delivery/episodes/BK_XMAS_2026-12-25_v1.mp4` (1080×1920, 24 fps, -14,5 LUFS). **Não publicado; aguarda Felipe ver/ouvir.**
+
+- **Atualizações:** API Higgsfield tem saldo (6 clipes Kling 3.0 Pro 5 s com som, US$0,7215 cada pelo ledger do piloto;
+  acumulado **US$4,329 de US$10**; teto diário US$5 praticamente usado em 25/12). Passos 8, 9 e 13 dos 50 feitos; 6 e 7 feitos com
+  recorte gratuito (rembg local) em vez do Gemini. `tools/pilot/pilot.ts` lê a taxa pelo `sound` enviado (o preço de 24/11,
+  0,0962/s, é o de som **desligado**; com som é 0,1443/s ⇒ 60 s ≈ US$8,66). Novos: `tools/pilot/compose_keyframe.py` (imagem-chave US$0) e
+  `tools/pilot/assemble_episode.py` (telas, corte, legenda por palavra, trilha; ~30 s). UI do Studio intocada. 230/230, tsc OK.
+- **Pendências:** (1) Felipe ouvir "pavlova" e "prawns" (o transcritor escreveu "pavalova"/"prongs") e aprovar vozes/look; (2) Gemini segue sem
+  crédito pré-pago; (3) passo 3: o app ainda não lê `type=description` (só o piloto lê); (4) passo 5: conferir a fatura Higgsfield (US$4,33 é cotação/ledger,
+  não fatura); (5) antes de publicar: permissão comercial do Kling e licença das 3 trilhas de `public/assets/audio`; (6) texto na luva do Boomer e
+  franja laranja na orelha direita do Kev vêm da imagem-base; (7) commit do código: só com "salvar".
+- **Descobertas:** Kling 3.0 aceita o recorte colado sobre a placa 3D e mantém cenário e câmera parados; gesto acima do peito deforma o tronco
+  (clipe `boomer_mcu_b`) ⇒ prompt "arms never raised above the chest"; falas de 7 a 13 palavras cabem em 5 s; telas cinza dão para trocar na montagem pelos
+  cantos do `rig.json`; no MCU vertical as TVs saem cortadas (patrocinador não fica legível: usar plano aberto ou inserto de TV).
+- **Refazer:** recorte com `rembg` (u2net) de `master_*.png` → `compose_keyframe.py` → `pilot.ts video` → `qc_speech.py` (JSON ao lado do clipe) → `assemble_episode.py`.
+
 ## ▶ PRÓXIMA SESSÃO — 50 PASSOS PARA A PERFEIÇÃO (Felipe pediu em 24/11, noite)
 
 Estado ao parar (24/11 ~22h30): piloto pago autorizado **até US$10**, gasto real **US$0**
